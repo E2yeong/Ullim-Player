@@ -152,7 +152,8 @@ h6 {
 .sidebar-header { padding: var(--space-4) var(--space-4) var(--space-3); }
 .sidebar-header h6 { margin-bottom: var(--space-3); }
 .sidebar-actions { display: flex; gap: var(--space-2); }
-.sidebar-actions .btn-primary { flex: 1; }
+/* three buttons share the sidebar width and may shrink, rather than overflow it */
+.sidebar-actions .btn { flex: 1 1 auto; min-width: 0; padding: 8px 9px; gap: 5px; overflow: hidden; }
 
 /* ---------- Multi-select bulk-action bar (§4.21) ---------- */
 .selection-bar {

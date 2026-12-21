@@ -5,6 +5,8 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('api', {
   openFilesDialog: () => ipcRenderer.invoke('open-files-dialog'),
+  openFolderDialog: () => ipcRenderer.invoke('open-folder-dialog'),
+  expandPaths: (paths) => ipcRenderer.invoke('expand-paths', paths),
   toggleOverlay: () => ipcRenderer.invoke('toggle-overlay'),
   sendPlayerState: (state) => ipcRenderer.send('player-state-update', state),
   sendPlayerLevel: (level) => ipcRenderer.send('player-level-update', level),

@@ -47,6 +47,7 @@
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
               파일 추가
             </button>
+            <button id="btnAddFolder" class="btn btn-secondary" title="폴더를 골라 하위 폴더까지 모든 음악 파일 추가">폴더 추가</button>
             <button id="btnClearList" class="btn btn-secondary">전체 삭제</button>
           </div>
         </div>
@@ -56,7 +57,7 @@
           <button id="btnClearSelection" class="btn btn-secondary">선택 해제</button>
         </div>
         <ul id="playlist" class="playlist" title="클릭: 재생 · Ctrl+클릭: 선택 추가/해제 · Shift+클릭: 범위 선택"></ul>
-        <div id="dropHint" class="drop-hint">여기에 mp3 / mp4 파일을 끌어다 놓으세요</div>
+        <div id="dropHint" class="drop-hint">여기에 mp3 / mp4 파일이나 폴더를 끌어다 놓으세요</div>
       </aside>
 
       <main class="main">
@@ -131,7 +132,7 @@
           </div>
           <div class="eq-bands" id="eqBands"></div>
           <div class="eq-slider reverb-slider">
-            <label>Reverb<span id="valReverb">0 %</span></label>
+            <label>Reverb<span id="valReverb">0 % (−∞ dB)</span></label>
             <input type="range" id="reverbSlider" min="0" max="100" step="1" value="0" />
             <div class="space-picker" id="spacePicker">
               <button class="space-btn" data-space="room">Room</button>
@@ -241,6 +242,16 @@
   </div>
 </div>
 
+<!-- pure logic (window.UllimLib), then UI widgets (window.UllimUI), then the controller -->
+<script src="lib/util.js"></script>
+<script src="lib/icons.js"></script>
+<script src="lib/lrc.js"></script>
+<script src="lib/audio-config.js"></script>
+<script src="lib/shuffle.js"></script>
+<script src="ui/lyrics-view.js"></script>
+<script src="ui/waveform.js"></script>
+<script src="ui/tag-editor.js"></script>
+<script src="ui/update-panel.js"></script>
 <script src="renderer.js"></script>
 </body>
 </html>

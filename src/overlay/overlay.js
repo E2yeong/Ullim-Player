@@ -1,87 +1,81 @@
-// Overlay (mini player) renderer. This window is a thin remote control: it
-// never touches audio/playback directly. Button/slider interactions send
-// commands to the main window via window.overlayApi.sendCommand(), and the
-// main window is the source of truth — it echoes the real state back through
-// onState()/onLevel(), which is what actually moves these sliders/labels.
+// Overlay (mini player) renderer. A thin remote control: it never touches
+// audio directly. Controls send commands to the main window through
+// window.overlayApi.sendCommand(), and the main window — the source of
+// truth — echoes the real state back through onState()/onLevel(), which is
+// what actually moves these sliders and labels.
 (() => {
   'use strict';
 
+  const { fmtTime, EQ_BANDS, EQ_RANGE_DB, PLAY_ICON, PAUSE_ICON } = window.UllimLib;
+  const $ = (id) => document.getElementById(id);
+  const send = (cmd) => window.overlayApi.sendCommand(cmd);
+
   const panelEl = document.querySelector('.panel');
-  // Which window shape main.js built this as (§4.18) — 'floating' (the
-  // resizable widget, default) or 'bar' (fixed strip along the bottom of the
-  // screen). Read from the URL rather than IPC since it's fixed for the
-  // whole life of this window and main.js already knows it at load time.
+  // Which window shape main built (§4.18): 'floating' (resizable widget) or
+  // 'bar' (fixed strip along the bottom). Fixed for the window's lifetime,
+  // so it comes in on the URL rather than over IPC.
   const mode = new URLSearchParams(window.location.search).get('mode') === 'bar' ? 'bar' : 'floating';
   panelEl.dataset.mode = mode;
-  const titleEl = document.getElementById('title');
+
+  const titleEl = $('title');
   const dotEl = document.querySelector('.dot');
-  const btnPlay = document.getElementById('btnPlay');
-  const btnPrev = document.getElementById('btnPrev');
-  const btnNext = document.getElementById('btnNext');
-  const btnClose = document.getElementById('btnClose');
-  const volume = document.getElementById('volume');
-  const seekBar = document.getElementById('seekBar');
-  const curTimeEl = document.getElementById('curTime');
-  const durTimeEl = document.getElementById('durTime');
-  const eqMiniBandsEl = document.getElementById('eqMiniBands');
-  const miniReverb = document.getElementById('miniReverb');
+  const btnPlay = $('btnPlay');
+  const volume = $('volume');
+  const seekBar = $('seekBar');
+  const curTimeEl = $('curTime');
+  const miniReverb = $('miniReverb');
 
-  // must match src/renderer/renderer.js EQ_BANDS
-  const EQ_BAND_LABELS = ['60', '150', '400', '1K', '2.5K', '6K', '12K', '16K'];
-  const EQ_MIN = -36;
-  const EQ_MAX = 36;
+  function updateRangeFill(input) {
+    const min = Number(input.min) || 0;
+    const max = Number(input.max) || 100;
+    input.style.setProperty('--fill', ((Number(input.value) - min) / (max - min)) * 100 + '%');
+  }
 
-  // Same icon markup as the main window's PLAY_ICON/PAUSE_ICON (src/renderer/renderer.js).
-  const PLAY_ICON = '<svg viewBox="0 0 24 24" fill="currentColor" stroke="none"><polygon points="6 3 20 12 6 21 6 3"/></svg>';
-  const PAUSE_ICON = '<svg viewBox="0 0 24 24" fill="currentColor" stroke="none"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>';
+  function setSlider(input, value) {
+    input.value = String(value);
+    updateRangeFill(input);
+  }
 
-  // While the user is actively dragging a slider, incoming onState() updates
-  // for that control are skipped so they don't fight the drag and make the
-  // thumb jump around mid-gesture.
-  let volumeDragging = false;
-  let seekDragging = false;
-  let eqDragging = false;
-  let lastDuration = 0;
-
-  const miniSliders = [];
-  EQ_BAND_LABELS.forEach((label, i) => {
-    const wrap = document.createElement('div');
-    wrap.className = 'eq-mini-band';
-
-    const sliderWrap = document.createElement('div');
-    sliderWrap.className = 'eq-mini-slider-wrap';
-
-    const input = document.createElement('input');
-    input.type = 'range';
-    input.min = String(EQ_MIN);
-    input.max = String(EQ_MAX);
-    input.step = '1';
-    input.value = '0';
-
-    sliderWrap.appendChild(input);
-
-    const freq = document.createElement('span');
-    freq.className = 'eq-mini-freq';
-    freq.textContent = label;
-
-    wrap.appendChild(sliderWrap);
-    wrap.appendChild(freq);
-    eqMiniBandsEl.appendChild(wrap);
-    miniSliders.push(input);
-
-    input.addEventListener('mousedown', () => { eqDragging = true; });
-    input.addEventListener('mouseup', () => { eqDragging = false; });
-    input.addEventListener('input', () => {
-      updateRangeFill(input);
-      window.overlayApi.sendCommand({ type: 'eq-band', index: i, value: Number(input.value) });
-    });
+  // While a slider is being dragged, incoming state for it is ignored so the
+  // echo doesn't fight the drag. The release is caught on the whole window:
+  // letting go outside the slider never fires its own mouseup, which used to
+  // leave the flag stuck and the slider frozen.
+  const dragging = { volume: false, seek: false, eq: false };
+  function holdWhileDragging(input, key) {
+    input.addEventListener('pointerdown', () => { dragging[key] = true; });
+  }
+  window.addEventListener('pointerup', () => {
+    dragging.volume = false;
+    dragging.eq = false;
+    // seek is released by its own 'change', after the new position is sent
   });
 
-  // The mini sliders are rotated horizontal inputs (see the note in
-  // overlay.css), so their pre-rotation `width` is what becomes their
-  // vertical length on screen. The wrap's height is flexible (the overlay
-  // can be resized), so that width has to be set in JS to match — called
-  // once the bands exist and again whenever the panel's layout changes.
+  // ---------- Mini EQ ----------
+  const miniSliders = EQ_BANDS.map((band, i) => {
+    const wrap = document.createElement('div');
+    wrap.className = 'eq-mini-band';
+    const sliderWrap = document.createElement('div');
+    sliderWrap.className = 'eq-mini-slider-wrap';
+    const input = document.createElement('input');
+    Object.assign(input, { type: 'range', min: String(-EQ_RANGE_DB), max: String(EQ_RANGE_DB), step: '1', value: '0' });
+    sliderWrap.appendChild(input);
+    const freq = document.createElement('span');
+    freq.className = 'eq-mini-freq';
+    freq.textContent = band.label;
+    wrap.append(sliderWrap, freq);
+    $('eqMiniBands').appendChild(wrap);
+
+    holdWhileDragging(input, 'eq');
+    input.addEventListener('input', () => {
+      updateRangeFill(input);
+      send({ type: 'eq-band', index: i, value: Number(input.value) });
+    });
+    return input;
+  });
+
+  // The mini sliders are rotated horizontal inputs (see overlay.css), so
+  // their pre-rotation width becomes their on-screen height. The overlay is
+  // resizable, so that width has to follow the wrap's height from JS.
   function syncMiniSliderSizes() {
     miniSliders.forEach((input) => {
       const wrapHeight = input.parentElement.clientHeight;
@@ -89,108 +83,76 @@
     });
   }
 
-  function updateRangeFill(input) {
-    const min = Number(input.min) || 0;
-    const max = Number(input.max) || 100;
-    const pct = ((Number(input.value) - min) / (max - min)) * 100;
-    input.style.setProperty('--fill', pct + '%');
-  }
-
-  function fmtTime(sec) {
-    if (!isFinite(sec) || sec < 0) sec = 0;
-    const m = Math.floor(sec / 60);
-    const s = Math.floor(sec % 60);
-    return `${m}:${String(s).padStart(2, '0')}`;
-  }
+  // ---------- State from the main window ----------
+  let lastDuration = 0;
 
   window.overlayApi.onState((state) => {
     titleEl.textContent = state.title
       ? `${state.title}${state.total ? ` (${state.index + 1}/${state.total})` : ''}`
       : '재생 중인 곡 없음';
     btnPlay.innerHTML = state.playing ? PAUSE_ICON : PLAY_ICON;
-    if (!volumeDragging && typeof state.volume === 'number') {
-      volume.value = String(Math.round(state.volume * 100));
-      updateRangeFill(volume);
-    }
+
+    if (!dragging.volume && typeof state.volume === 'number') setSlider(volume, Math.round(state.volume * 100));
     if (typeof state.duration === 'number') {
       lastDuration = state.duration;
-      durTimeEl.textContent = fmtTime(state.duration);
+      $('durTime').textContent = fmtTime(state.duration);
     }
-    if (!seekDragging && typeof state.currentTime === 'number') {
+    if (!dragging.seek && typeof state.currentTime === 'number') {
       curTimeEl.textContent = fmtTime(state.currentTime);
-      if (lastDuration) {
-        seekBar.value = String((state.currentTime / lastDuration) * 1000);
-        updateRangeFill(seekBar);
-      }
+      if (lastDuration) setSlider(seekBar, (state.currentTime / lastDuration) * 1000);
     }
-    if (!eqDragging && state.eq) {
+    if (!dragging.eq && state.eq) {
       if (Array.isArray(state.eq.bands)) {
-        miniSliders.forEach((s, i) => {
-          if (state.eq.bands[i] != null) {
-            s.value = state.eq.bands[i];
-            updateRangeFill(s);
-          }
-        });
+        miniSliders.forEach((s, i) => { if (state.eq.bands[i] != null) setSlider(s, state.eq.bands[i]); });
       }
-      if (typeof state.eq.reverb === 'number') {
-        miniReverb.value = String(state.eq.reverb);
-        updateRangeFill(miniReverb);
-      }
+      if (typeof state.eq.reverb === 'number') setSlider(miniReverb, state.eq.reverb);
     }
   });
 
+  // The pulsing dot next to the title follows the audio level.
   window.overlayApi.onLevel((level) => {
-    const scale = 1 + Math.min(1, level) * 1.6;
-    dotEl.style.transform = `scale(${scale})`;
+    dotEl.style.transform = `scale(${1 + Math.min(1, level) * 1.6})`;
     dotEl.style.boxShadow = `0 0 ${4 + level * 10}px rgba(108, 92, 231, ${0.4 + level * 0.5})`;
   });
 
-  btnPlay.addEventListener('click', () => window.overlayApi.sendCommand({ type: 'toggle-play' }));
-  btnPrev.addEventListener('click', () => window.overlayApi.sendCommand({ type: 'prev' }));
-  btnNext.addEventListener('click', () => window.overlayApi.sendCommand({ type: 'next' }));
-  btnClose.addEventListener('click', () => window.overlayApi.close());
+  // ---------- Controls ----------
+  btnPlay.addEventListener('click', () => send({ type: 'toggle-play' }));
+  $('btnPrev').addEventListener('click', () => send({ type: 'prev' }));
+  $('btnNext').addEventListener('click', () => send({ type: 'next' }));
+  $('btnClose').addEventListener('click', () => window.overlayApi.close());
 
-  volume.addEventListener('mousedown', () => { volumeDragging = true; });
-  volume.addEventListener('mouseup', () => { volumeDragging = false; });
+  holdWhileDragging(volume, 'volume');
   volume.addEventListener('input', () => {
     updateRangeFill(volume);
-    window.overlayApi.sendCommand({ type: 'volume', value: Number(volume.value) / 100 });
+    send({ type: 'volume', value: Number(volume.value) / 100 });
   });
 
-  seekBar.addEventListener('mousedown', () => { seekDragging = true; });
+  holdWhileDragging(seekBar, 'seek');
   seekBar.addEventListener('input', () => {
     updateRangeFill(seekBar);
-    if (lastDuration) {
-      curTimeEl.textContent = fmtTime((Number(seekBar.value) / 1000) * lastDuration);
-    }
+    if (lastDuration) curTimeEl.textContent = fmtTime((Number(seekBar.value) / 1000) * lastDuration);
   });
   seekBar.addEventListener('change', () => {
-    window.overlayApi.sendCommand({ type: 'seek', fraction: Number(seekBar.value) / 1000 });
-    seekDragging = false;
+    send({ type: 'seek', fraction: Number(seekBar.value) / 1000 });
+    dragging.seek = false;
   });
 
-  miniReverb.addEventListener('mousedown', () => { eqDragging = true; });
-  miniReverb.addEventListener('mouseup', () => { eqDragging = false; });
+  holdWhileDragging(miniReverb, 'eq');
   miniReverb.addEventListener('input', () => {
     updateRangeFill(miniReverb);
-    window.overlayApi.sendCommand({ type: 'eq-reverb', value: Number(miniReverb.value) });
+    send({ type: 'eq-reverb', value: Number(miniReverb.value) });
   });
 
-  // Reveal the mini EQ panel once the user resizes the window tall enough
-  // for it. Bar mode is a fixed-height strip with no room for it at all
-  // (see .panel[data-mode="bar"] .eq-mini in overlay.css), so this is
-  // floating-mode-only.
+  // The mini EQ appears once the floating widget is resized tall enough.
+  // The bar is a fixed-height strip with no room for it.
   const EXPAND_THRESHOLD = 260;
   function updateExpanded() {
     if (mode === 'bar') return;
     panelEl.classList.toggle('expanded', window.innerHeight >= EXPAND_THRESHOLD);
-    syncMiniSliderSizes(); // the eq-mini area's rendered height just changed (or became visible)
+    syncMiniSliderSizes();
   }
   window.addEventListener('resize', updateExpanded);
   updateExpanded();
 
-  updateRangeFill(volume);
-  updateRangeFill(seekBar);
-  updateRangeFill(miniReverb);
-  miniSliders.forEach(updateRangeFill);
+  [volume, seekBar, miniReverb, ...miniSliders].forEach(updateRangeFill);
 })();

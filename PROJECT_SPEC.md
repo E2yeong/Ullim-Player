@@ -38,21 +38,39 @@ Music_pro/                # 로컬 프로젝트 폴더명(디스크상 이름). 
   assets/
     Ullim_intro.mp4        # 실행 시 재생되는 인트로 영상 (git에 커밋됨, extraResources로 배포)
   src/
-    main.js               # Electron 메인 프로세스 (창 생성, IPC, 트레이, 자동 업데이트, 설정 파일 I/O)
+    main.js               # 진입점만: 단일 인스턴스 잠금 → IPC 등록 → 창/트레이/업데이터 시작 (§4.23)
+    main/                  # 메인 프로세스 모듈 (v2.1.0에서 main.js를 기능별로 분리)
+      windows.js            # 메인 창 / 오버레이(떠있는 창·하단 바) / 스플래시, 창 간 메시지 전달
+      ipc.js                # 모든 ipcMain 채널 등록 (§5 표와 1:1)
+      settings.js           # player-settings.json 읽기/병합 쓰기, 구버전 형식 마이그레이션, 없는 파일 정리
+      library-scan.js       # 폴더 재귀 탐색 → 재생 가능한 파일 목록 (§4.22)
+      metadata.js           # 태그/앨범아트 읽기, 테마 색 추출, mp3 태그 쓰기 (§4.14, §4.17, §4.20)
+      lyrics.js             # .lrc → 캐시 → LRCLIB (§4.13)
+      thumbar.js            # 작업표시줄 썸네일 버튼 + 아이콘 픽셀 렌더링
+      tray.js / updater.js / paths.js
     preload.js             # 메인 창용 contextBridge API (window.api)
     preload-overlay.js      # 오버레이 창용 contextBridge API (window.overlayApi)
     preload-splash.js       # 인트로 영상 창용 contextBridge API (window.splashApi)
     renderer/
-      index.html            # 좌측 아이콘 레일 + 4개 탭(목록/재생/EQ/설정) + 하단 고정 트랜스포트 바
+      index.html            # 좌측 아이콘 레일 + 사이드바 + 재생 화면 + EQ + 설정. lib → ui → renderer.js 순서로 로드
       style.css
-      renderer.js          # 메인 창 전체 로직 (탭 전환, 재생, 플레이리스트, EQ, 설정 저장/복원, 업데이트 UI)
+      lib/                  # DOM 없는 순수 로직 → window.UllimLib (Node에서 require 가능, test/에서 검증)
+        util.js               # 시간 표기, 경로/URL, 드래그 재배치(moveBefore)
+        icons.js              # 재생/일시정지 SVG (메인 창·오버레이 공용)
+        lrc.js                # LRC 파싱, 현재 줄 찾기
+        audio-config.js       # EQ 밴드/프리셋, 리버브 공간 정의 + IR 합성, 리버브 dB 표기
+        shuffle.js            # 셔플 순서/기록 (§4.24)
+      ui/                   # 화면 한 부분을 맡는 위젯 → window.UllimUI
+        lyrics-view.js / waveform.js / tag-editor.js / update-panel.js
+      renderer.js           # 메인 창 컨트롤러: 상태, 오디오 그래프, 재생, 재생목록, 설정 저장/복원, 이벤트 연결
     overlay/
-      index.html
+      index.html            # ../renderer/lib의 util/icons/audio-config를 같이 로드
       overlay.css
-      overlay.js           # 항상 위 미니 플레이어 로직
+      overlay.js           # 항상 위 미니 플레이어 (메인 창에 명령을 보내고 상태를 받아 그리기만 함)
     splash/
       index.html
       splash.js             # 인트로 영상 재생, 종료/건너뛰기 시 메인 창에 바통 전달
+  test/                    # `npm test` (node --test) — lib/와 main/의 Electron 없이 도는 로직 단위 테스트
 ```
 
 ## 4. 핵심 기능 (동작 방식 포함)
@@ -572,11 +590,72 @@ UI 목업(Claude Design 캔버스, `Ullim app UI mockups/` 폴더 — 특히 `_d
   원래 자리 그대로다(모순 아님 — 반대 방향으로 끌면(뒤엣것을 앞엣것 위로) 정상적으로 자리가
   바뀐다). 트랙 재정렬 때부터 있던 동일한 특성이라 새로 손대지 않음.
 
+### 4.22 폴더 추가 · 미디어 키 · 작업표시줄 썸네일 버튼 · 리버브 dB (v2.0.0 이후)
+- **폴더 통째로 추가**: "폴더 추가" 버튼(`open-folder-dialog`)과 드래그&드롭 둘 다 main의
+  `expandAudioPaths()`를 거친다. 하위 폴더를 재귀 탐색(깊이 12, 최대 5000곡), 파일명은 자연 정렬
+  (`2` < `10`), 숨김 폴더(`.xxx`)·`node_modules`·읽기 불가 폴더는 건너뜀. 확장자는 대소문자 무시.
+  드롭된 경로는 렌더러가 파일/폴더를 구분할 수 없어 `expand-paths` IPC로 main에 넘겨 걸러서 받는다.
+- **미디어 키**: v2.1.0에서 `globalShortcut` 방식을 버리고 `navigator.mediaSession`으로 교체 (§4.23).
+- **작업표시줄 썸네일 버튼**: `setThumbarButtons`(이전/재생·일시정지/다음). 아이콘은 이미지 파일 없이
+  main에서 16×16 BGRA 버퍼에 4×4 슈퍼샘플링으로 직접 그림. 재생 상태는 기존
+  `player-state-update`의 `playing`을 받아 바뀔 때만 버튼 배열을 다시 설정(Windows는 아이콘을
+  바꾸려면 배열 전체를 재설정해야 함). 새 창이 만들어지면 `thumbPlaying`을 리셋.
+- **리버브 dB 표시**: wet 게인이 `값/100`(선형)이므로 `20·log10`으로 환산해 `50 % (-6.0 dB)`처럼
+  표시, 0%는 `−∞ dB`.
+- 검증: CDP로 폴더 스캔 결과(정렬/필터), dB 표시(레이블 오버플로 없음), 아이콘 픽셀(확대 렌더)을
+  확인. **실제 Windows 작업표시줄 썸네일 위의 버튼 클릭은 이 환경에서 검증하지 못했음.**
+
+### 4.23 단일 인스턴스 · Windows 미디어 세션 (v2.1.0)
+- **단일 인스턴스**: `main.js`가 맨 먼저 `app.requestSingleInstanceLock()`. 못 얻으면(이미 실행 중)
+  즉시 `app.quit()`. 먼저 떠 있던 쪽은 `second-instance` 이벤트에서 `showMainWindow()`(최소화 해제 +
+  표시 + 포커스, 창이 없으면 새로 만듦). 이전엔 두 번 실행하면 같은 설정 파일에 쓰는 앱이 2개 떠서
+  나중에 닫힌 쪽이 설정을 덮어썼다.
+- **미디어 세션**: 렌더러가 `navigator.mediaSession`에 곡 정보(제목/아티스트/앨범/앨범아트 data URL),
+  `playbackState`, `setPositionState`를 알리고 `play/pause/previoustrack/nexttrack/seekto` 핸들러를 건다.
+  Chromium이 이걸 Windows SMTC(볼륨 키 옆 미디어 플라이아웃)에 연결한다.
+  - `globalShortcut`을 버린 이유: 전역 단축키는 Ullim이 켜져 있기만 하면 미디어 키를 **빼앗아서**
+    다른 앱(브라우저 영상, Spotify)에서 미디어 키가 안 먹었다. 미디어 세션은 Windows가 "지금 소리 내는
+    앱"에 키를 보내므로 그런 충돌이 없다.
+  - 검증: PowerShell에서 WinRT `GlobalSystemMediaTransportControlsSessionManager`로 세션을 조회해
+    제목/재생 상태/다음 버튼 활성 여부를 확인하고, `TryTogglePlayPauseAsync()`로 실제 일시정지되는 것까지
+    확인(키보드 미디어 키와 같은 경로). 개발 실행이라 세션 앱 이름은 `electron.exe`로 보임.
+
+### 4.24 셔플 — 한 바퀴 동안 중복 없음 + 진짜 "이전 곡" (v2.1.0)
+- 예전 셔플은 매번 무작위로 골라 같은 곡이 연달아/자주 나오고, 이전 버튼은 목록상 이전 곡으로 갔다.
+- `lib/shuffle.js`의 `createShuffle()`:
+  - **한 바퀴(cycle)**: 이번 바퀴에 재생한 경로 집합을 들고, 아직 안 나온 곡 중에서만 고른다.
+    다 돌면 반복 끔 → 재생 멈춤, 전체 반복 → 새 바퀴(방금 곡은 바로 다시 안 나오게 제외).
+  - **기록**: 실제로 재생된 순서를 스택(최대 500)에 쌓고, 셔플 중 이전 버튼(재생 3초 이내)은 스택에서
+    꺼내 되돌아간다. 되돌아간 재생은 다시 기록하지 않는다(`fromHistory`). 목록에서 지워진 곡은 건너뜀.
+  - **미리보기 고정**: 크로스페이드는 곡이 끝나기 전에 "다음 곡"을 미리 정하는데, 실제 넘어갈 때 다시
+    뽑으면 다른 곡이 될 수 있다. 그래서 `peekNext()` 결과를 곡이 실제 시작될 때까지 캐시한다.
+  - 재생목록 전환/셔플 켜기 때 `reset()`으로 새 바퀴 시작.
+- 검증: `test/renderer-lib.test.js`(시드 고정 난수) + 실제 앱에서 5곡 한 바퀴 무중복, 끝에서 정지,
+  이전 3번이 실제 재생 역순과 일치, 전체 반복에서 바퀴를 넘어 계속.
+
+### 4.25 코드 구조 정리 (v2.1.0 리팩터링)
+- 기능 변경 없이 v2.0.0의 `main.js`(833줄)와 `renderer.js`(2,184줄)를 §3의 모듈로 나눔.
+- **렌더러 모듈 방식**: 번들러 없이 `<script>`로 순서대로 로드하는 UMD 형태 — 브라우저에선
+  `window.UllimLib`/`window.UllimUI`에 붙고, Node에선 `module.exports`라 테스트에서 그대로 `require`.
+  CSP가 `script-src 'self'`라 로컬 파일 추가는 문제없음.
+- 렌더러의 오디오 노드는 `graph` 객체 하나로 모으고, EQ/리버브 값 반영은 `syncAudioGraph()`로 일원화.
+  원격 명령(오버레이/트레이/썸네일/미디어 세션)은 `REMOTE_COMMANDS` 표 하나로 처리.
+- 정리하면서 고친 것: 오버레이 슬라이더를 누른 채 슬라이더 밖에서 손을 떼면 `mouseup`을 못 받아
+  그 슬라이더가 이후 메인 창 변화를 따라오지 않던 문제(→ 창 전체 `pointerup`), 첫 실행 때 "EQ ON"
+  버튼이 켜짐 스타일 없이 보이던 문제, 사이드바 버튼 3개(파일 추가/폴더 추가/전체 삭제)가 사이드바
+  폭을 넘던 문제. 드래그 재배치는 `moveBefore()` 하나로 합쳐, 위치가 안 바뀌는 드롭(§4.21의 "바로
+  다음 항목 위로")은 다시 그리거나 저장하지 않음.
+- 검증: 리팩터링 전 코드로 만든 22개 시나리오(폴더 드롭 순서, 재생/이전/다음, 재생목록 생성·이름 변경·
+  담기, 다중 선택, 검색, 리버브 표기, 프리셋, 태그 편집기, 오버레이, 재시작 후 복원, 콘솔 오류 없음)를
+  CDP로 돌려 전후 동일하게 통과, 여기에 셔플/미디어 세션/오버레이/단일 인스턴스 13개 추가.
+
 ## 5. 프로세스 간 통신(IPC) 채널 요약
 
 | 채널 | 방향 | 용도 |
 |---|---|---|
 | `open-files-dialog` | renderer→main (invoke) | 파일 선택 다이얼로그 |
+| `open-folder-dialog` | renderer→main (invoke) | 폴더 선택 → 하위 폴더 포함 오디오 파일 목록 반환 |
+| `expand-paths` | renderer→main (invoke) | 드롭된 파일/폴더 경로를 재생 가능한 파일 목록으로 확장 |
 | `toggle-overlay` | renderer→main (invoke) | 오버레이 창 열기/닫기, 열림 여부 반환 |
 | `overlay-command` | overlay→main→renderer | 오버레이 버튼 클릭(재생/이전/다음/볼륨/탐색)을 메인 창에 전달 |
 | `overlay-close` | overlay→main | 오버레이 닫기 |
@@ -601,6 +680,9 @@ npm install
 
 # 2. 개발 실행
 npm start
+
+# 2-1. 단위 테스트 (Electron 없이, node --test)
+npm test
 
 # 3. 빌드 (installer exe 생성, dist/ 폴더)
 npm run dist
@@ -666,7 +748,7 @@ npx electron-builder --prepackaged "dist\win-unpacked" --win nsis
 
 진행 순서(사용자 확인, 2026-09-10): **① ID3 태그 읽기 → ② 멀티 재생목록 → ③ 실시간 곡 검색 →
 ④ UI/UX 시인성 → ⑤ 다이나믹 컬러 테마 → ⑥ 오버레이·작업표시줄 모드 전환 → ⑦ 오디오 엔진(IR 리버브
-+ 크로스페이드)** — **전부 완료.** 다음은 릴리스(v1.0.9 예정, 아직 미실행) 아니면 아래 항목들 중 선택.
++ 크로스페이드)** — **전부 완료**, v2.0.0으로 릴리스(draft 생성까지 완료, 공개는 사용자 수동).
 
 - ~~ID3 태그 읽기~~ — 완료 (§4.14). ~~ID3 태그 편집기~~ — 완료 (§4.20, mp3 전용, 2026-09-10 이후 추가 작업).
 - ~~재생목록 UI 고도화~~ — 완료 (§4.21: 여러 곡 다중 선택 후 한번에 재생목록 담기, 재생목록 탭
@@ -680,9 +762,11 @@ npx electron-builder --prepackaged "dist\win-unpacked" --win nsis
 - ~~오디오 엔진 고도화~~ — 완료, 단 두 항목 다 사용자 확인 하에 범위 조정됨 (§4.19): IR 리버브는
   외부 샘플이 아니라 초기 반사+주파수 의존 감쇠를 더한 합성으로, 크로스페이드는 진짜 겹침 재생이
   아니라 마스터 게인 페이드아웃/페이드인으로.
-- 폴더 통째로 추가 (재귀적으로 오디오 파일 스캔)
-- 미디어 키(키보드/이어폰 재생 버튼) 지원 — Electron `globalShortcut` 또는 `MediaSession` API
-- Windows 작업표시줄 썸네일 툴바 버튼 (`BrowserWindow.setThumbarButtons`)
-- 리버브 wet 게인을 % 옆에 dB로도 보조 표시 (사용자 의견 교환만 하고 미적용 상태)
+- ~~폴더 통째로 추가~~ / ~~미디어 키~~ / ~~작업표시줄 썸네일 툴바 버튼~~ / ~~리버브 dB 보조 표시~~ —
+  완료 (§4.22), v2.1.0에 포함.
+- ~~단일 인스턴스~~ / ~~미디어 세션(globalShortcut 대체)~~ / ~~진짜 셔플~~ / ~~코드 구조 정리 + 단위 테스트~~ —
+  완료 (§4.23–4.25), v2.1.0.
+- 남은 후보(2026-12 논의): 재생 대기열(다음에 재생), 음량 평준화(ReplayGain/LUFS), 재생 위치 기억,
+  키보드 단축키 확장, 마지막 재생목록 내보내기(M3U).
 - `build/icon.ico`는 현재 32×32 한 사이즈만 포함되어 있음 — 외주로 아이콘을 새로 받을 땐
   16/32/48/256px을 전부 포함한 멀티 레졸루션 ico로 요청할 것 (큰 사이즈에서 흐려지는 것 방지)
