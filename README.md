@@ -7,10 +7,11 @@ A Windows desktop music player for local audio and video files, built with Elect
 ## Features
 
 **Playback and library**
-- Plays mp3, mp4, wav, ogg, m4a, flac and webm (add with a button or drag and drop)
+- Plays mp3, mp4, wav, ogg, m4a, flac and webm (add files or a whole folder, with a button or drag and drop)
 - Library plus multiple playlists: add many tracks at once, drag to reorder tracks and playlist tabs
 - Live search by title, artist or album within the current list
-- Repeat (off / all / one), shuffle, and an optional 3-second crossfade
+- Repeat (off / all / one) and an optional 3-second crossfade
+- Shuffle that plays every track once before repeating any, with a "previous" button that goes back through what actually played
 - Reads ID3 / MP4 / Vorbis tags and album art; edits title, artist, album and year on mp3 files
 - Settings, library and playlists are saved and restored between sessions
 
@@ -25,6 +26,8 @@ A Windows desktop music player for local audio and video files, built with Elect
 - Colour theme taken from the current album art
 - Synced lyrics: a local `.lrc` file next to the track first, otherwise [LRCLIB](https://lrclib.net), cached on disk; karaoke-style highlight and auto-scroll
 - Keeps playing from the system tray when the window is closed
+- Media keys and the Windows media flyout (through the Media Session API, so other apps keep their media keys), plus play / previous / next buttons on the taskbar thumbnail
+- Runs as a single instance: launching it again brings the open window to the front
 - Auto-update from GitHub Releases through `electron-updater`
 
 ## Audio signal chain
@@ -47,8 +50,8 @@ The limiter settings (threshold −10 dB, ratio 20:1, 3 ms attack, 250 ms releas
 Electron runs a Node.js **main process** and separate Chromium **renderer processes**. The renderers have no direct file system access; each one gets a small, explicit API through a preload script (`contextBridge`), and everything else goes over IPC.
 
 ```
-main.js (main process)
-  windows, tray, auto-update, settings file, metadata / lyrics / album-art colour
+main process (main.js + main/)
+  windows, tray, auto-update, settings file, folder scan, metadata / lyrics / album-art colour
       │  IPC
       ├── renderer/  main window: player, library, EQ, settings      (preload.js)
       ├── overlay/   always-on-top mini player                        (preload-overlay.js)
@@ -66,6 +69,7 @@ Requires Node.js (LTS) on Windows.
 ```bash
 npm install
 npm start
+npm test      # unit tests (node --test), no Electron needed
 ```
 
 Building the installer (`npm run dist`, NSIS `.exe` in `dist/`) and publishing releases (`npm run publish`) also need the auto-update setup described in [PROJECT_SPEC.md](PROJECT_SPEC.md).
@@ -74,11 +78,18 @@ Building the installer (`npm run dist`, NSIS `.exe` in `dist/`) and publishing r
 
 ```
 src/
-  main.js                 main process
+  main.js                 entry point: single-instance lock, then start-up
+  main/                   main-process modules (windows, ipc, settings, library scan,
+                          metadata, lyrics, tray, taskbar buttons, updater)
   preload*.js             APIs exposed to each window
-  renderer/               main window (index.html, renderer.js, style.css)
+  renderer/
+    lib/                  pure logic shared with the overlay and the tests
+                          (formatting, LRC parsing, EQ/reverb config, shuffle)
+    ui/                   self-contained widgets (lyrics, waveform, tag editor, update panel)
+    renderer.js           main-window controller: playback, playlists, settings
   overlay/                mini player
   splash/                 intro video
+test/                     unit tests
 build/                    app and tray icons
 assets/Ullim_intro.mp4    start-up video
 PROJECT_SPEC.md           full design spec: every feature, IPC channel and build step (Korean)
@@ -92,4 +103,3 @@ Electron 31 · vanilla JavaScript, HTML and CSS (no framework) · Web Audio API 
 
 - Store the library, playlists and play history in SQLite (for "most played" and "not played in a while" playlists)
 - Control playback from a phone on the same Wi-Fi through a small WebSocket server
-- Media-key support and taskbar thumbnail buttons
